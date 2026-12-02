@@ -1,0 +1,8 @@
+flask
+gunicorn
+joblib
+numpy
+pandas
+requests
+scikit-learn
+shap
