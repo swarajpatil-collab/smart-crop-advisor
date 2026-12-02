@@ -2,7 +2,7 @@
 
 An explainable AI crop recommendation and farm economics web application built with **Flask**, **Random Forest (`scikit-learn`)**, **SHAP**, and **Open-Meteo Satellite & Climate APIs**.
 
-🔗 **Live Demo:** https://smart-crop-advisor-rw6o.onrender.com
+🔗 **Live Demo:**https://smart-crop-advisor-nw6o.onrender.com/
 
 ## Key Features
 * **Explainable ML Predictions (`SHAP TreeExplainer`):** Ranks the top 3 crops for given soil nutrients (`N`, `P`, `K`, `pH`) and climate conditions, displaying the exact feature drivers behind every recommendation.
