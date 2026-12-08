@@ -2,6 +2,7 @@
 
 An explainable AI crop recommendation and farm economics web application built with **Flask**, **Random Forest (`scikit-learn`)**, **SHAP**, and **Open-Meteo Satellite & Climate APIs**.
 
+🔗 **Live Demo:** https://smart-crop-advisor-nw6o.onrender.com/
 🔗 **Live Demo:**https://smart-crop-advisor-nw6o.onrender.com/
 
 ## Key Features
