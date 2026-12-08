@@ -1,13 +1,60 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+import os
+import sqlite3
 import joblib
 import numpy as np
 import pandas as pd
 import requests
 import shap
 from flask import Flask, jsonify, redirect, render_template_string, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
 app = Flask(__name__)
-app.secret_key = "smart-crop-advisor-secret-key"
+app.secret_key = os.environ.get("SECRET_KEY", "smart-crop-advisor-secret-key-2026")
+
+DB_PATH = "users.db"
+
+
+def get_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with get_db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                contact TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                location TEXT,
+                n_val REAL,
+                p_val REAL,
+                k_val REAL,
+                ph_val REAL,
+                temp_val REAL,
+                hum_val REAL,
+                rain_val REAL,
+                acres REAL,
+                top_crop TEXT,
+                confidence REAL,
+                gross_inr TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+
+init_db()
 
 # Load trained Random Forest model & initialize SHAP explainer
 model = joblib.load("my_crop_model.pkl")
@@ -258,7 +305,7 @@ def weather_api():
     if lat_str and lon_str:
         try:
             lat, lon = float(lat_str), float(lon_str)
-            label = f"GPS Field Location ({lat:.4f}°N, {lon:.4f}°E)"
+            label = f"GPS Field ({lat:.4f}°N, {lon:.4f}°E)"
             return jsonify(fetch_climate_by_coords(lat, lon, label))
         except ValueError:
             return jsonify({"error": "Invalid GPS coordinates."}), 400
@@ -272,6 +319,149 @@ def weather_api():
     return jsonify(data)
 
 
+AUTH_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login • Smart Crop Advisor</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%); margin: 0; padding: 24px; min-height: 100vh; display: flex; align-items: center; justify-content: center; box-sizing: border-box; }
+        .auth-card { width: 100%; max-width: 430px; background: #ffffff; padding: 30px; border-radius: 14px; box-shadow: 0 8px 25px rgba(27, 94, 32, 0.14); }
+        .logo { text-align: center; font-size: 38px; margin-bottom: 4px; }
+        h1 { color: #1b5e20; text-align: center; margin: 0; font-size: 25px; }
+        p.sub { text-align: center; color: #555; font-size: 13.5px; margin: 6px 0 20px 0; }
+        .tabs { display: flex; background: #f1f8e9; border-radius: 8px; padding: 4px; margin-bottom: 18px; border: 1px solid #c5e1a5; }
+        .tab-btn { flex: 1; padding: 10px; border: none; background: transparent; color: #1b5e20; font-weight: 700; font-size: 14.5px; border-radius: 6px; cursor: pointer; }
+        .tab-btn.active { background: #1b5e20; color: #ffffff; }
+        label { display: block; font-weight: 600; color: #333; font-size: 13.5px; margin-bottom: 5px; }
+        input { width: 100%; padding: 12px; border: 1px solid #ccc; border-radius: 8px; font-size: 15px; box-sizing: border-box; margin-bottom: 14px; }
+        input:focus { outline: none; border-color: #2e7d32; }
+        .submit-btn { width: 100%; padding: 13px; background: #2e7d32; color: #ffffff; border: none; border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; margin-top: 4px; }
+        .submit-btn:hover { background: #1b5e20; }
+        .guest-btn { display: block; text-align: center; width: 100%; padding: 11px; margin-top: 12px; background: #f9fbe7; color: #1b5e20; border: 1.5px solid #a5d6a7; border-radius: 8px; font-size: 14px; font-weight: 600; text-decoration: none; box-sizing: border-box; }
+        .guest-btn:hover { background: #e8f5e9; }
+        .err-box { background: #ffebee; color: #c62828; border-left: 4px solid #c62828; padding: 10px 12px; border-radius: 6px; font-size: 13.5px; margin-bottom: 14px; }
+        .ok-box { background: #e8f5e9; color: #1b5e20; border-left: 4px solid #2e7d32; padding: 10px 12px; border-radius: 6px; font-size: 13.5px; margin-bottom: 14px; }
+    </style>
+</head>
+<body>
+    <div class="auth-card">
+        <div class="logo">🌱</div>
+        <h1>Smart Crop Advisor</h1>
+        <p class="sub">Sign in to save your soil reports, GPS fields & MSP history</p>
+
+        {% if error %}<div class="err-box">{{ error }}</div>{% endif %}
+        {% if message %}<div class="ok-box">{{ message }}</div>{% endif %}
+
+        <div class="tabs">
+            <button type="button" class="tab-btn {{ 'active' if mode != 'signup' else '' }}" id="tabLogin" onclick="switchMode('login')">Login</button>
+            <button type="button" class="tab-btn {{ 'active' if mode == 'signup' else '' }}" id="tabSignup" onclick="switchMode('signup')">New User Sign Up</button>
+        </div>
+
+        <!-- Login Form -->
+        <form id="loginForm" method="POST" action="{{ url_for('login') }}" style="{{ 'display:none;' if mode == 'signup' else '' }}">
+            <input type="hidden" name="action" value="login">
+            <label>Mobile Number or Gmail</label>
+            <input type="text" name="contact" placeholder="e.g., 9876543210 or farmer@gmail.com" required>
+            <label>Password</label>
+            <input type="password" name="password" placeholder="Enter your password" required>
+            <button type="submit" class="submit-btn">Login to My Account</button>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="signupForm" method="POST" action="{{ url_for('login') }}" style="{{ '' if mode == 'signup' else 'display:none;' }}">
+            <input type="hidden" name="action" value="signup">
+            <label>Full Name</label>
+            <input type="text" name="name" placeholder="e.g., Swaraj Patil" required>
+            <label>Mobile Number or Gmail</label>
+            <input type="text" name="contact" placeholder="e.g., 9876543210 or farmer@gmail.com" required>
+            <label>Create Password</label>
+            <input type="password" name="password" placeholder="Create a password (min 4 chars)" minlength="4" required>
+            <button type="submit" class="submit-btn">Create Account & Continue</button>
+        </form>
+
+        <a href="{{ url_for('guest_login') }}" class="guest-btn">Continue as Guest (Without Saving History) →</a>
+    </div>
+
+    <script>
+        function switchMode(mode) {
+            const isSignup = mode === 'signup';
+            document.getElementById('loginForm').style.display = isSignup ? 'none' : 'block';
+            document.getElementById('signupForm').style.display = isSignup ? 'block' : 'none';
+            document.getElementById('tabLogin').classList.toggle('active', !isSignup);
+            document.getElementById('tabSignup').classList.toggle('active', isSignup);
+        }
+    </script>
+</body>
+</html>
+"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        action = request.form.get("action", "login")
+        contact = request.form.get("contact", "").strip().lower()
+        password = request.form.get("password", "").strip()
+
+        if action == "signup":
+            name = request.form.get("name", "").strip()
+            if not name or not contact or len(password) < 4:
+                return render_template_string(AUTH_TEMPLATE, mode="signup", error="Please enter your Name, Mobile/Gmail, and a password (at least 4 characters).")
+            try:
+                with get_db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO users (name, contact, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                        (name, contact, generate_password_hash(password), datetime.now().strftime("%d %b %Y, %I:%M %p"))
+                    )
+                    user_id = cur.lastrowid
+                session["user_id"] = user_id
+                session["user_name"] = name
+                session["user_contact"] = contact
+                session.pop("is_guest", None)
+                return redirect(url_for("home"))
+            except sqlite3.IntegrityError:
+                return render_template_string(AUTH_TEMPLATE, mode="login", error="This Mobile Number or Gmail is already registered. Please log in below.")
+
+        # Login flow
+        with get_db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE contact = ?", (contact,)).fetchone()
+        if not user or not check_password_hash(user["password_hash"], password):
+            return render_template_string(AUTH_TEMPLATE, mode="login", error="Invalid Mobile/Gmail or Password. New user? Click 'New User Sign Up'.")
+
+        session["user_id"] = user["id"]
+        session["user_name"] = user["name"]
+        session["user_contact"] = user["contact"]
+        session.pop("is_guest", None)
+        return redirect(url_for("home"))
+
+    return render_template_string(AUTH_TEMPLATE, mode="login")
+
+
+@app.route("/guest")
+def guest_login():
+    session.clear()
+    session["is_guest"] = True
+    session["user_name"] = "Guest Farmer"
+    return redirect(url_for("home"))
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/delete-history/<int:item_id>", methods=["POST"])
+def delete_history(item_id):
+    if session.get("user_id"):
+        with get_db() as conn:
+            conn.execute("DELETE FROM predictions WHERE id = ? AND user_id = ?", (item_id, session["user_id"]))
+    return redirect(url_for("home"))
+
+
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
@@ -281,7 +471,12 @@ HTML_TEMPLATE = """
     <title>Smart Crop Recommendation System</title>
     <style>
         body { font-family: 'Segoe UI', sans-serif; background: #eef7f0; margin: 0; padding: 24px; }
-        .container { max-width: 720px; margin: auto; background: white; padding: 28px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        .container { max-width: 740px; margin: auto; background: white; padding: 28px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        .user-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: #f1f8e9; border: 1px solid #c5e1a5; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-size: 13.5px; }
+        .user-info { color: #1b5e20; font-weight: 600; }
+        .user-sub { color: #555; font-weight: 400; font-size: 12.5px; }
+        .logout-link { color: #c62828; font-weight: 700; text-decoration: none; padding: 4px 10px; border: 1px solid #ef9a9a; border-radius: 6px; background: #ffffff; font-size: 12.5px; }
+        .logout-link:hover { background: #ffebee; }
         .top-bar { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 8px; }
         .lang-btn { width: auto; margin: 0; padding: 5px 11px; font-size: 12.5px; background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; border-radius: 999px; font-weight: 600; cursor: pointer; }
         .lang-btn.active { background: #1b5e20; color: #ffffff; }
@@ -329,6 +524,15 @@ HTML_TEMPLATE = """
         .print-btn:hover { background: #f1f8e9; }
         .print-summary { display: none; }
 
+        /* Saved History Section */
+        .history-box { margin-top: 26px; padding: 16px; background: #f9fbe7; border: 1px solid #c5e1a5; border-radius: 10px; }
+        .history-title { margin: 0 0 10px 0; color: #1b5e20; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
+        .hist-item { background: #ffffff; border: 1px solid #dce775; border-radius: 8px; padding: 11px 13px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+        .hist-actions { display: flex; gap: 6px; }
+        .mini-btn { width: auto; margin: 0; padding: 6px 10px; font-size: 12px; border-radius: 6px; background: #2e7d32; color: #fff; }
+        .del-btn { width: auto; margin: 0; padding: 6px 10px; font-size: 12px; border-radius: 6px; background: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }
+        .del-btn:hover { background: #ffcdd2; }
+
         @media print {
             body { background: #ffffff; padding: 0; }
             .container { box-shadow: none; padding: 0; max-width: 100%; }
@@ -340,6 +544,14 @@ HTML_TEMPLATE = """
 </head>
 <body>
     <div class="container">
+        <div class="user-bar no-print">
+            <div class="user-info">
+                👤 {{ user_name }}
+                {% if user_contact %}<span class="user-sub">({{ user_contact }})</span>{% endif %}
+            </div>
+            <a href="{{ url_for('logout') }}" class="logout-link">{{ 'Login / Sign Up to Save' if is_guest else 'Logout' }}</a>
+        </div>
+
         <div class="top-bar no-print">
             <button type="button" class="lang-btn active" id="btn-en" onclick="setLang('en')">English</button>
             <button type="button" class="lang-btn" id="btn-kn" onclick="setLang('kn')">ಕನ್ನಡ</button>
@@ -390,6 +602,7 @@ HTML_TEMPLATE = """
 
             <form id="cropForm" method="POST" autocomplete="off">
                 <input type="hidden" id="fieldAlertHidden" name="field_alert" value="{{ field_alert }}">
+                <input type="hidden" id="locationHidden" name="location_label" value="{{ location_label }}">
                 <div class="grid">
                     <div>
                         <label data-i18n="lblN">Nitrogen (N) [Max: 150 ppm]</label>
@@ -506,6 +719,36 @@ HTML_TEMPLATE = """
             <button type="button" class="print-btn no-print" onclick="window.print()" data-i18n="printBtn">📄 Save / Print Agronomic Report (PDF)</button>
         </div>
         {% endif %}
+
+        {% if not is_guest %}
+        <div class="history-box no-print">
+            <h3 class="history-title">
+                <span>📂 Your Saved Field History ({{ history|length }})</span>
+            </h3>
+            {% if history %}
+                {% for item in history %}
+                <div class="hist-item">
+                    <div>
+                        <strong style="color:#1b5e20; font-size:14px;">{{ item.top_crop.upper() }} ({{ item.confidence }}%)</strong>
+                        • Est. <strong style="color:#1b5e20;">₹{{ item.gross_inr }}</strong> ({{ item.acres }} Acre)<br>
+                        <span style="color:#555; font-size:12px;">
+                            {{ item.created_at }}{% if item.location %} • {{ item.location }}{% endif %}<br>
+                            N:{{ item.n_val }} P:{{ item.p_val }} K:{{ item.k_val }} pH:{{ item.ph_val }} | {{ item.temp_val }}°C, {{ item.hum_val }}%, {{ item.rain_val }}mm
+                        </span>
+                    </div>
+                    <div class="hist-actions">
+                        <button type="button" class="mini-btn" onclick="loadHistory({{ item.n_val }}, {{ item.p_val }}, {{ item.k_val }}, {{ item.ph_val }}, {{ item.temp_val }}, {{ item.hum_val }}, {{ item.rain_val }}, {{ item.acres }})">Load Inputs</button>
+                        <form method="POST" action="{{ url_for('delete_history', item_id=item.id) }}" style="margin:0;">
+                            <button type="submit" class="del-btn">✕</button>
+                        </form>
+                    </div>
+                </div>
+                {% endfor %}
+            {% else %}
+                <p style="margin:0; font-size:13px; color:#555;">No saved reports yet. Run your first prediction above and it will automatically be stored in your account!</p>
+            {% endif %}
+        </div>
+        {% endif %}
     </div>
 
     <script>
@@ -521,6 +764,18 @@ HTML_TEMPLATE = """
                 document.getElementById('acresField').value = '1.0';
             }
         });
+
+        function loadHistory(n, p, k, ph, temp, hum, rain, acres) {
+            document.getElementById('nField').value = n;
+            document.getElementById('pField').value = p;
+            document.getElementById('kField').value = k;
+            document.getElementById('phField').value = ph;
+            document.getElementById('tempField').value = temp;
+            document.getElementById('humField').value = hum;
+            document.getElementById('rainField').value = rain;
+            document.getElementById('acresField').value = acres;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
 
         document.querySelectorAll('input[type="number"]').forEach(input => {
             input.addEventListener('wheel', e => e.target.blur());
@@ -741,6 +996,7 @@ HTML_TEMPLATE = """
             document.getElementById('tempField').value = data.temperature;
             document.getElementById('humField').value = data.humidity;
             document.getElementById('rainField').value = data.rainfall;
+            document.getElementById('locationHidden').value = data.location || '';
             status.textContent = `Loaded live temp, humidity & 90-day rainfall for ${data.location}.`;
             if (data.field_alert) {
                 alertBox.textContent = data.field_alert;
@@ -791,7 +1047,7 @@ HTML_TEMPLATE = """
                 }
             }, () => {
                 status.textContent = "Location permission denied. Please allow GPS access or type a city.";
-            }, { timeout: 10000 });
+            }, { enableHighAccuracy: false, timeout: 20000, maximumAge: 60000 });
         }
     </script>
 </body>
@@ -801,8 +1057,12 @@ HTML_TEMPLATE = """
 
 @app.route("/", methods=["GET", "POST"])
 def home():
+    if not session.get("user_id") and not session.get("is_guest"):
+        return redirect(url_for("login"))
+
     if request.method == "POST":
         field_alert = request.form.get("field_alert", "").strip()
+        location_label = request.form.get("location_label", "").strip()
         errors = []
         try:
             vals = {
@@ -839,7 +1099,7 @@ def home():
             errors.append(f"Rainfall ({vals['rainfall']} mm) must be between 1 mm and 500 mm.")
 
         if errors:
-            session["result_data"] = {"errors": errors, "vals": vals, "acres": acres, "field_alert": field_alert}
+            session["result_data"] = {"errors": errors, "vals": vals, "acres": acres, "field_alert": field_alert, "location_label": location_label}
             return redirect(url_for("home"))
 
         features_df = pd.DataFrame([[vals[col] for col in FEATURE_COLS]], columns=FEATURE_COLS)
@@ -881,6 +1141,26 @@ def home():
             f"{d1} ({vals[d1]}) and {d2} ({vals[d2]}). {risk_msg}"
         )
 
+        # Save prediction to SQLite for logged-in users
+        if session.get("user_id"):
+            with get_db() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO predictions (
+                        user_id, created_at, location, n_val, p_val, k_val, ph_val,
+                        temp_val, hum_val, rain_val, acres, top_crop, confidence, gross_inr
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session["user_id"],
+                        datetime.now().strftime("%d %b %Y, %I:%M %p"),
+                        location_label,
+                        vals["N"], vals["P"], vals["K"], vals["ph"],
+                        vals["temperature"], vals["humidity"], vals["rainfall"],
+                        acres, prediction, top_crops[0][1], econ_rows[0]["gross_inr"]
+                    )
+                )
+
         session["result_data"] = {
             "prediction": prediction,
             "econ_rows": econ_rows,
@@ -892,14 +1172,27 @@ def home():
             "vals": vals,
             "acres": acres,
             "field_alert": field_alert,
+            "location_label": location_label,
             "errors": [],
         }
         return redirect(url_for("home"))
+
+    history = []
+    if session.get("user_id"):
+        with get_db() as conn:
+            history = conn.execute(
+                "SELECT * FROM predictions WHERE user_id = ? ORDER BY id DESC LIMIT 20",
+                (session["user_id"],)
+            ).fetchall()
 
     data = session.pop("result_data", {})
     blank_vals = {"N": "", "P": "", "K": "", "temperature": "", "humidity": "", "ph": "", "rainfall": ""}
     return render_template_string(
         HTML_TEMPLATE,
+        user_name=session.get("user_name", "Farmer"),
+        user_contact=session.get("user_contact", ""),
+        is_guest=session.get("is_guest", False),
+        history=history,
         prediction=data.get("prediction"),
         econ_rows=data.get("econ_rows", []),
         shap_drivers=data.get("shap_drivers", []),
@@ -910,6 +1203,7 @@ def home():
         vals=data.get("vals", blank_vals),
         acres=data.get("acres", 1.0),
         field_alert=data.get("field_alert", ""),
+        location_label=data.get("location_label", ""),
         errors=data.get("errors", []),
     )
 
